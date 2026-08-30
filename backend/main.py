@@ -4,7 +4,7 @@ import re
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-from groq import Groq
+from openai import OpenAI
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -20,10 +20,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Initialize Groq client
-# Make sure GROQ_API_KEY is in your .env file
-groq_api_key = os.getenv("GROQ_API_KEY")
-client = Groq(api_key=groq_api_key) if groq_api_key else None
+# Initialize OpenAI client.
+# Keep OPENAI_API_KEY in the backend environment only; never expose it to the frontend.
+openai_api_key = os.getenv("OPENAI_API_KEY")
+openai_model = os.getenv("OPENAI_MODEL", "gpt-5.6-luna")
+client = OpenAI(api_key=openai_api_key) if openai_api_key else None
 
 class ChatMessageModel(BaseModel):
     role: str
@@ -36,6 +37,24 @@ class ChatRequest(BaseModel):
 class ChatResponse(BaseModel):
     intent: str
     ai_text: str
+
+PORTFOLIO_RESPONSE_SCHEMA = {
+    "type": "json_schema",
+    "name": "portfolio_response",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "properties": {
+            "intent": {
+                "type": "string",
+                "enum": ["me", "projects", "resume", "skills", "contact", "general"],
+            },
+            "ai_text": {"type": "string"},
+        },
+        "required": ["intent", "ai_text"],
+        "additionalProperties": False,
+    },
+}
 
 # Base prompt layout
 BASE_SYSTEM_PROMPT = """You are Arjun Manikandan's Portfolio Assistant. Your job is to answer questions about Arjun based on the provided Knowledge Base and determine what UI component the frontend should render.
@@ -114,26 +133,22 @@ async def chat_endpoint(request: ChatRequest):
     try:
         system_prompt = get_system_prompt()
         
-        messages = [{"role": "system", "content": system_prompt}]
-        
-        # Append conversation history
-        for msg in request.history:
-            role = "user" if msg.role == "user" else "assistant"
-            messages.append({"role": role, "content": msg.content})
-            
-        # Append latest user query
+        messages = [
+            {"role": "user" if msg.role == "user" else "assistant", "content": msg.content}
+            for msg in request.history
+        ]
         messages.append({"role": "user", "content": request.query})
-        
-        completion = client.chat.completions.create(
-            model="llama-3.3-70b-versatile", # Active Groq model for JSON
-            messages=messages,
-            response_format={"type": "json_object"},
-            temperature=0.3,
-            max_tokens=200
+
+        completion = client.responses.create(
+            model=openai_model,
+            instructions=system_prompt,
+            input=messages,
+            text={"format": PORTFOLIO_RESPONSE_SCHEMA, "verbosity": "low"},
+            max_output_tokens=250,
+            store=False,
         )
-        
-        response_content = completion.choices[0].message.content
-        data = json.loads(response_content)
+
+        data = json.loads(completion.output_text)
         
         ai_text = data.get("ai_text", "I'm not quite sure how to answer that.")
         
